@@ -161,7 +161,11 @@ def write_lf_csv(path: pathlib.Path, header: list[str], rows: list[list[str]]) -
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="Fetch primary-source FRED datasets for tsfilter-silicon.")
-    ap.add_argument("--local", action="store_true", help="Rebuild derived CSVs from existing data/raw without network.")
+    ap.add_argument(
+        "--local",
+        action="store_true",
+        help="Rebuild quarterly panel & USREC CSVs from data/raw/ (keeps pinned 128-series monthly panel when its 112 monthly-only raw CSVs are not retained).",
+    )
     args = ap.parse_args()
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -313,8 +317,9 @@ def main() -> None:
         usrec_m_rows = [[d, str(int(usrec_m.get(d, 0.0) >= 0.5))] for d in common_m]
         write_lf_csv(usrec_m_path, ["date", "USREC"], usrec_m_rows)
 
-    # Save SHA-256 manifest for core quarterly raw CSVs + all derived CSVs
-    # (Remove the 112 non-quarterly state/extra raw CSVs? Or keep all? Wait: let's check size first!)
+    # Save SHA-256 manifest for the 33 retained quarterly+USREC raw CSVs and all 4 derived panels.
+    # For the 128-series monthly panel, 16 national series share raw CSVs with the quarterly panel;
+    # the remaining 112 state/national series are pinned via the derived panel CSV + IDs/transforms.
     raw_manifest: dict[str, dict] = {}
     for sp in QUARTERLY_SPECS:
         sid, title, units, freq, xform = sp
@@ -359,6 +364,12 @@ def main() -> None:
             "Hamilton, J. D. (2018). Why You Should Never Use the Hodrick-Prescott Filter. Review of Economics and Statistics, 100(5), 831-843.",
         ],
         "quarterly_raw_series": raw_manifest,
+        "monthly_provenance_note": (
+            "16 of 128 monthly series (national macro series shared with the quarterly panel) have raw CSVs "
+            "retained in data/raw/. The remaining 112 monthly-only state/national series are pinned via the "
+            "derived panel CSV (data/fred_panel_128_monthly.csv) with exact FRED IDs and transforms listed below; "
+            "full regeneration of all 128 raw series requires live `python3 scripts/fetch_fred_data.py`."
+        ),
         "monthly_128_series_ids": [sp[0] for sp in monthly_specs_128],
         "monthly_128_transforms": {sp[0]: sp[4] for sp in monthly_specs_128},
         "derived_datasets": {

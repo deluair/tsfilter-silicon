@@ -241,32 +241,45 @@ def test_monthly_128_series_batch_parity(
     N, T = Y.shape
     assert N == 128 and T >= 400
 
-    # HP (lambda = 129600)
+    # HP (lambda = 129600): verify against independent statsmodels oracle & both C baselines across all 128 series
     inp_hp = write_tsfilter_input(tmp_path / "m_hp.in", Y, FILTER_HP, lam=129600.0)
     _, out_arm = _run_bin(BIN_ARM64, inp_hp, tmp_path / "m_hp_arm.out")
+    _, out_c = _run_bin(BIN_C, inp_hp, tmp_path / "m_hp_c.out")
     _, out_simd = _run_bin(BIN_SIMD, inp_hp, tmp_path / "m_hp_simd.out")
+    assert np.all(np.isfinite(out_arm["cycle"])) and np.all(np.isfinite(out_arm["trend"]))
     assert np.max(np.abs(out_arm["cycle"] + out_arm["trend"] - Y)) < 1e-12
-    # High lambda=129600 has cond(A) ~ 2.07e6; native FMA vs non-FMA agrees to < 2e-10
+    # High lambda=129600 has cond(A) ~ 2.07e6; LDL^T reassociation (d*(l1*l1) vs d*l1*l1) agrees to < 2e-10
+    assert np.max(np.abs(out_arm["cycle"] - out_c["cycle"])) < 2e-10
     assert np.max(np.abs(out_arm["cycle"] - out_simd["cycle"])) < 2e-10
+    for s in range(N):
+        sm_c, sm_t = hp_filter.hpfilter(Y[s], lamb=129600.0)
+        assert np.max(np.abs(out_arm["cycle"][s] - sm_c)) < 2.5e-10
+        assert np.max(np.abs(out_arm["trend"][s] - sm_t)) < 2.5e-10
 
-    # Hamilton (h=24, p=12)
+    # Hamilton (h=24, p=12): all 128 series vs numpy oracle with exact NaN-mask identity
     inp_ham = write_tsfilter_input(tmp_path / "m_ham.in", Y, FILTER_HAMILTON, h=24, p=12)
     _, ham_arm = _run_bin(BIN_ARM64, inp_ham, tmp_path / "m_ham_arm.out")
-    ref_c, _ = _hamilton_numpy(Y, h=24, p=12)
+    ref_c, ref_t = _hamilton_numpy(Y, h=24, p=12)
     t0 = 24 + 12 - 1
+    assert np.array_equal(np.isnan(ham_arm["cycle"]), np.isnan(ref_c))
+    assert np.array_equal(np.isnan(ham_arm["trend"]), np.isnan(ref_t))
     assert np.max(np.abs(ham_arm["cycle"][:, t0:] - ref_c[:, t0:])) < 1e-12
+    assert np.max(np.abs(ham_arm["trend"][:, t0:] - ref_t[:, t0:])) < 1e-12
 
-    # BK ([18, 96], K=36)
+    # BK ([18, 96], K=36): independent statsmodels oracle across ALL 128 series
     inp_bk = write_tsfilter_input(tmp_path / "m_bk.in", Y, FILTER_BK, p_low=18.0, p_high=96.0, K=36)
     _, bk_arm = _run_bin(BIN_ARM64, inp_bk, tmp_path / "m_bk_arm.out")
-    for s in (0, 1, 63, 127):
+    assert np.all(np.isnan(bk_arm["cycle"][:, :36])) and np.all(np.isnan(bk_arm["cycle"][:, -36:]))
+    assert np.all(np.isfinite(bk_arm["cycle"][:, 36:-36]))
+    for s in range(N):
         sm_bk = bk_filter.bkfilter(Y[s], low=18, high=96, K=36)
         assert np.max(np.abs(bk_arm["cycle"][s, 36:-36] - sm_bk)) < 1e-13
 
-    # CF ([18, 96], drift=True)
+    # CF ([18, 96], drift=True): independent statsmodels oracle across ALL 128 series
     inp_cf = write_tsfilter_input(tmp_path / "m_cf.in", Y, FILTER_CF, p_low=18.0, p_high=96.0, drift=True)
     _, cf_arm = _run_bin(BIN_ARM64, inp_cf, tmp_path / "m_cf_arm.out")
-    for s in (0, 1, 63, 127):
+    assert np.all(np.isfinite(cf_arm["cycle"])) and np.all(np.isfinite(cf_arm["trend"]))
+    for s in range(N):
         sm_c, _ = cf_filter.cffilter(Y[s], low=18, high=96, drift=True)
         assert np.max(np.abs(cf_arm["cycle"][s] - sm_c)) < 1e-13
 
@@ -386,7 +399,32 @@ def test_malformed_nan_bounds_singularity_and_printer_guards(tmp_path: pathlib.P
         r = subprocess.run([str(binary), str(p_sing), str(tmp_path / "o.bin")], capture_output=True, check=False)
         assert r.returncode == 16
 
-    # 10. Printer guard test on ARM64: c0_mid is NaN (Hamilton with t0 > T//2) and huge magnitude (> 9e18)
+        # 10. HP lambda == 0.0 exact identity (zero detrending cancellation or overflow!)
+        for tag, arr in [
+            ("cancel", np.array([[1e16, 1.0, 1.0, 1e16]], dtype=np.float64)),
+            ("extreme", np.array([[-1e308, 1.0, 1.0, 1e308]], dtype=np.float64)),
+        ]:
+            p_l0 = write_tsfilter_input(tmp_path / f"hp0_{tag}.in", arr, FILTER_HP, lam=0.0)
+            proc_l0, out_l0 = _run_bin(binary, p_l0, tmp_path / f"hp0_{tag}_{binary.name}.out")
+            assert "cntfrq_hz=" in proc_l0.stdout
+            assert np.array_equal(out_l0["trend"], arr), f"{binary.name} HP lam=0 trend mismatch on {tag}"
+            assert np.array_equal(out_l0["cycle"], np.zeros_like(arr)), f"{binary.name} HP lam=0 cycle non-zero on {tag}"
+
+        # 11. Extreme-input & extreme-lambda overflow guards -> exit 16 consistently across all 3 binaries
+        Y_ext = np.array([[-1e308, 1.0, 1.0, 1e308]], dtype=np.float64)
+        p_hp_ext = write_tsfilter_input(tmp_path / "hp_ext.in", Y_ext, FILTER_HP, lam=1600.0)
+        r = subprocess.run([str(binary), str(p_hp_ext), str(tmp_path / "o.bin")], capture_output=True, check=False)
+        assert r.returncode == 16, f"{binary.name} failed to reject HP extreme-input overflow (rc={r.returncode})"
+
+        p_hp_hugelam = write_tsfilter_input(tmp_path / "hp_hugelam.in", Y_ok, FILTER_HP, lam=1e308)
+        r = subprocess.run([str(binary), str(p_hp_hugelam), str(tmp_path / "o.bin")], capture_output=True, check=False)
+        assert r.returncode == 16, f"{binary.name} failed to reject HP lambda=1e308 pivot overflow (rc={r.returncode})"
+
+        p_cf_ext = write_tsfilter_input(tmp_path / "cf_ext.in", Y_ext, FILTER_CF, p_low=2.0, p_high=4.0, drift=True)
+        r = subprocess.run([str(binary), str(p_cf_ext), str(tmp_path / "o.bin")], capture_output=True, check=False)
+        assert r.returncode == 16, f"{binary.name} failed to reject CF extreme-input drift overflow (rc={r.returncode})"
+
+    # 12. Printer guard test on ARM64: c0_mid is NaN (Hamilton with t0 > T//2) and huge magnitude (> 9e18)
     Y_short_ham = rng.normal(0.0, 1.0, size=(2, 20))
     p_nan_mid = write_tsfilter_input(tmp_path / "nan_mid.in", Y_short_ham, FILTER_HAMILTON, h=10, p=3)
     proc_nan, _ = _run_bin(BIN_ARM64, p_nan_mid, tmp_path / "nan_mid.out")

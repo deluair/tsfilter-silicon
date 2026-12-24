@@ -372,6 +372,7 @@
       "bytes": 26855
     }
   },
+  "monthly_provenance_note": "16 of 128 monthly series (national macro series shared with the quarterly panel) have raw CSVs retained in data/raw/. The remaining 112 monthly-only state/national series are pinned via the derived panel CSV (data/fred_panel_128_monthly.csv) with exact FRED IDs and transforms listed below; full regeneration of all 128 raw series requires live `python3 scripts/fetch_fred_data.py`.",
   "monthly_128_series_ids": [
     "INDPRO",
     "PAYEMS",

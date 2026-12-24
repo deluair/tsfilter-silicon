@@ -71,6 +71,14 @@ static int run_hp_simd(
     uint64_t T,
     double lam
 ) {
+    if (lam == 0.0) {
+        for (uint64_t i = 0; i < N * T; ++i) {
+            out_c[i] = 0.0;
+            out_t[i] = Y[i];
+        }
+        return 0;
+    }
+
     float64x2_t *restrict pack_y = (float64x2_t *)scratch;
     float64x2_t *restrict pack_c = pack_y + T;
     float64x2_t *restrict pack_t = pack_c + T;
@@ -92,9 +100,11 @@ static int run_hp_simd(
             double a1 = (t == 0 || t == T - 2) ? (-2.0 * lam) : (-4.0 * lam);
             double s1 = a1 - ((t >= 1) ? (d_arr[t - 1] * l1_arr[t - 1] * l2_arr[t - 1]) : 0.0);
             l1_arr[t] = s1 * r_arr[t];
+            if (!isfinite(l1_arr[t])) return 16;
         }
         if (t <= T - 3) {
             l2_arr[t] = lam * r_arr[t];
+            if (!isfinite(l2_arr[t])) return 16;
         }
     }
 
@@ -345,7 +355,8 @@ static int run_cf_simd(
     float64x2_t *restrict pack_y = (float64x2_t *)scratch;
     float64x2_t *restrict pack_c = pack_y + T;
     float64x2_t *restrict pack_t = pack_c + T;
-    double *restrict B = (double *)(pack_t + T);
+    float64x2_t *restrict pack_x = pack_t + T;
+    double *restrict B = (double *)(pack_x + T);
     double *restrict Bt = B + T;
 
     const double pi = 3.141592653589793238462643383279502884;
@@ -376,15 +387,15 @@ static int run_cf_simd(
         const double *y1 = has2 ? (Y + (s + 1) * T) : y0;
         pack_pair(y0, y1, pack_y, T);
 
-        const float64x2_t *restrict x = pack_y;
+        const float64x2_t *x = pack_y;
         if (drift) {
             float64x2_t vmu = vmulq_f64(vsubq_f64(pack_y[T - 1], pack_y[0]), v_inv_tm1);
             float64x2_t vt = vdupq_n_f64(0.0);
             for (uint64_t t = 0; t < T; ++t) {
-                pack_t[t] = vfmsq_f64(pack_y[t], vmu, vt);
+                pack_x[t] = vfmsq_f64(pack_y[t], vmu, vt);
                 vt = vaddq_f64(vt, v_one);
             }
-            x = pack_t;
+            x = pack_x;
         }
 
         const float64x2_t x0 = x[0];
@@ -466,10 +477,12 @@ int main(int argc, char **argv) {
         if (!isfinite(Y[i])) return 14;
     }
 
+    uint64_t valid_start = 0;
     uint64_t valid_obs = T;
     size_t scratch_bytes = 0;
     if (ftype == 0) {
         if (!isfinite(pf0) || pf0 < 0.0) return 15;
+        valid_start = 0;
         valid_obs = T;
         scratch_bytes = (size_t)(80ULL * T + 4096ULL);
     } else if (ftype == 1) {
@@ -477,17 +490,20 @@ int main(int argc, char **argv) {
         uint64_t t0 = pu0 + pu1 - 1;
         uint64_t T_eff = T - t0;
         uint64_t k = pu1 + 1;
+        valid_start = t0;
         valid_obs = T_eff;
         scratch_bytes = (size_t)(48ULL * T + k * T_eff * 16ULL + k * (k + 2ULL) * 16ULL + 4096ULL);
     } else if (ftype == 2) {
         if (!isfinite(pf0) || !isfinite(pf1) || pf0 < 2.0 || !(pf1 > pf0) || pu0 < 1 || pu0 >= T || T < 2 * pu0 + 1)
             return 15;
+        valid_start = pu0;
         valid_obs = T - 2 * pu0;
         scratch_bytes = (size_t)(64ULL * T + 4096ULL);
     } else {
         if (!isfinite(pf0) || !isfinite(pf1) || pf0 < 2.0 || !(pf1 > pf0) || pu0 > 1) return 15;
+        valid_start = 0;
         valid_obs = T;
-        scratch_bytes = (size_t)(64ULL * T + 4096ULL);
+        scratch_bytes = (size_t)(80ULL * T + 4096ULL);
     }
 
     size_t out_bytes = (size_t)(48ULL + 2ULL * N * T * 8ULL);
@@ -513,8 +529,17 @@ int main(int argc, char **argv) {
     uint64_t t1 = read_cntvct();
     if (rc != 0) return rc;
 
+    for (uint64_t s = 0; s < N; ++s) {
+        const double *cs = out_c + s * T + valid_start;
+        const double *ts = out_t + s * T + valid_start;
+        for (uint64_t k = 0; k < valid_obs; ++k) {
+            if (!isfinite(cs[k]) || !isfinite(ts[k])) return 16;
+        }
+    }
+
+    uint64_t dt = t1 - t0;
     uint64_t freq = read_cntfrq();
-    uint64_t compute_ns = ((t1 - t0) * 1000000000ULL) / freq;
+    uint64_t compute_ns = (dt / freq) * 1000000000ULL + ((dt % freq) * 1000000000ULL) / freq;
 
     uint64_t *ohdr = (uint64_t *)out_buf;
     ohdr[0] = TSFILT_MAGIC;
@@ -540,11 +565,12 @@ int main(int argc, char **argv) {
     close(ofd);
 
     printf(
-        "TSFILT01 filter=%llu N=%llu T=%llu compute_ns=%llu c0_mid=%.9f\n",
+        "TSFILT01 filter=%llu N=%llu T=%llu compute_ns=%llu cntfrq_hz=%llu c0_mid=%.9f\n",
         (unsigned long long)ftype,
         (unsigned long long)N,
         (unsigned long long)T,
         (unsigned long long)compute_ns,
+        (unsigned long long)freq,
         out_c[T / 2]
     );
 

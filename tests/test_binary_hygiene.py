@@ -9,8 +9,12 @@ import subprocess
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 BINARY = REPO_ROOT / "dist" / "tsfilter_arm64"
 
-PRIVATE_PATH_RE = re.compile(r"/Users/[A-Za-z0-9_.-]+|/Volumes/[A-Za-z0-9_.-]+|\$HOME/dotfiles")
-PERSONAL_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@(?!users\.noreply\.github\.com)[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+PRIVATE_PATH_RE = re.compile(
+    "/" + "Users/[A-Za-z0-9_.-]+|" + "/" + "Volumes/[A-Za-z0-9_.-]+|" + r"\$HOME/" + "dotfiles"
+)
+PERSONAL_EMAIL_RE = re.compile(
+    r"[A-Za-z0-9._%+-]+@" + r"(?!users\.noreply\.github\.com)[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
+)
 
 TEXT_SUFFIXES = {
     ".py",
@@ -24,7 +28,9 @@ TEXT_SUFFIXES = {
     ".txt",
     ".yml",
     ".yaml",
+    ".csv",
 }
+EXACT_TEXT_NAMES = {"LICENSE"}
 
 
 def test_binary_exists_and_size_under_64kib() -> None:
@@ -60,14 +66,27 @@ def test_neon_opcodes_hardware_timer_and_no_invalid_words() -> None:
     assert "svc\t#0x80" in disasm, "Direct XNU syscall trap `svc #0x80` missing"
 
 
-def test_zero_mov_reg_sp_or_xzr_in_disassembly() -> None:
+def test_zero_reg31_misuse_in_disassembly() -> None:
     res = subprocess.run(["otool", "-tvj", str(BINARY)], capture_output=True, text=True, check=True)
-    bad = [
-        ln
-        for ln in res.stdout.splitlines()
-        if re.search(r"\bmov\s+[xw]\d+,\s*(?:sp|xzr|wzr)\b", ln, flags=re.IGNORECASE)
-    ]
-    assert bad == [], "Forbidden `mov reg, sp/xzr` instruction found:\n" + "\n".join(bad[:10])
+    allowed_sp_re = re.compile(
+        r"^\t(?:(?:sub|add)\tsp, sp, #0x[0-9a-f]+|"
+        r"add\tx\d+, sp, #0x[1-9a-f][0-9a-f]*|"
+        r"(?:stp|ldp|str|ldr)\t.+,\s*\[sp(?:,\s*#-?0x[0-9a-f]+)?\]!?|"
+        r"(?:stp|ldp|str|ldr)\t.+,\s*\[sp\],\s*#0x[0-9a-f]+)$",
+        flags=re.IGNORECASE,
+    )
+    bad: list[str] = []
+    for ln in res.stdout.splitlines():
+        m = re.match(r"^[0-9a-f]{16}\t[0-9a-f]{8}(\t.*)$", ln)
+        if not m:
+            continue
+        body = m.group(1)
+        if re.search(r"\b(?:xzr|wzr)\b", body, flags=re.IGNORECASE):
+            bad.append(ln)
+            continue
+        if re.search(r"\bsp\b", body, flags=re.IGNORECASE) and not allowed_sp_re.match(body):
+            bad.append(ln)
+    assert bad == [], "Forbidden register-31 (SP/XZR/WZR) instruction found:\n" + "\n".join(bad[:10])
 
 
 def test_no_private_local_paths_personal_emails_or_workflows() -> None:
@@ -76,15 +95,18 @@ def test_no_private_local_paths_personal_emails_or_workflows() -> None:
         wf_files = list(workflows_dir.glob("*"))
         assert wf_files == [], f"Unexpected GitHub Actions workflows present: {wf_files}"
 
+    # Scan compiled ARM64 binary bytes for leaked local paths
+    bin_raw = BINARY.read_bytes()
+    for needle in (b"/" + b"Users/", b"/" + b"Volumes/", b"$HOME/" + b"dotfiles"):
+        assert needle not in bin_raw, f"Private path byte pattern {needle!r} found in {BINARY}"
+
     offenders: list[str] = []
     for path in REPO_ROOT.rglob("*"):
         if not path.is_file():
             continue
         if any(part in {".git", "__pycache__", ".pytest_cache", ".ruff_cache", "dist", "build"} for part in path.parts):
             continue
-        if path.suffix.lower() not in TEXT_SUFFIXES:
-            continue
-        if path.resolve() == pathlib.Path(__file__).resolve():
+        if path.suffix.lower() not in TEXT_SUFFIXES and path.name not in EXACT_TEXT_NAMES:
             continue
         txt = path.read_text(encoding="utf-8", errors="ignore")
         for idx, line in enumerate(txt.splitlines(), start=1):

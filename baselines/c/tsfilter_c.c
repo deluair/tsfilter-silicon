@@ -1,4 +1,4 @@
-/* Strict scalar IEEE-754 C99 baseline for tsfilter-silicon ("TSFILT01" wire format).
+/* Portable IEEE-754 C99 baseline (clang -O3 -mcpu=native, auto-vectorized) for tsfilter-silicon ("TSFILT01" wire format).
  *
  * Implements identical algorithms, parameter validation, pre-allocated memory layout,
  * and Apple Silicon CNTVCT_EL0 compute timer as dist/tsfilter_arm64:
@@ -41,6 +41,14 @@ static int run_hp(
     uint64_t T,
     double lam
 ) {
+    if (lam == 0.0) {
+        for (uint64_t i = 0; i < N * T; ++i) {
+            out_c[i] = 0.0;
+            out_t[i] = Y[i];
+        }
+        return 0;
+    }
+
     double *d_arr = scratch;
     double *r_arr = d_arr + T;
     double *l1_arr = r_arr + T;
@@ -61,9 +69,11 @@ static int run_hp(
             double a1 = (t == 0 || t == T - 2) ? (-2.0 * lam) : (-4.0 * lam);
             double s1 = a1 - ((t >= 1) ? (d_arr[t - 1] * l1_arr[t - 1] * l2_arr[t - 1]) : 0.0);
             l1_arr[t] = s1 * r_arr[t];
+            if (!isfinite(l1_arr[t])) return 16;
         }
         if (t <= T - 3) {
             l2_arr[t] = lam * r_arr[t];
+            if (!isfinite(l2_arr[t])) return 16;
         }
     }
 
@@ -359,10 +369,12 @@ int main(int argc, char **argv) {
         if (!isfinite(Y[i])) return 14;
     }
 
+    uint64_t valid_start = 0;
     uint64_t valid_obs = T;
     size_t scratch_doubles = 0;
     if (ftype == 0) {
         if (!isfinite(pf0) || pf0 < 0.0) return 15;
+        valid_start = 0;
         valid_obs = T;
         scratch_doubles = (size_t)(6 * T + 16);
     } else if (ftype == 1) {
@@ -370,15 +382,18 @@ int main(int argc, char **argv) {
         uint64_t t0 = pu0 + pu1 - 1;
         uint64_t T_eff = T - t0;
         uint64_t k = pu1 + 1;
+        valid_start = t0;
         valid_obs = T_eff;
         scratch_doubles = (size_t)(k * T_eff + k * k + 2 * k + 16);
     } else if (ftype == 2) {
         if (!isfinite(pf0) || !isfinite(pf1) || pf0 < 2.0 || !(pf1 > pf0) || pu0 < 1 || pu0 >= T || T < 2 * pu0 + 1)
             return 15;
+        valid_start = pu0;
         valid_obs = T - 2 * pu0;
         scratch_doubles = (size_t)(pu0 + 16);
     } else {
         if (!isfinite(pf0) || !isfinite(pf1) || pf0 < 2.0 || !(pf1 > pf0) || pu0 > 1) return 15;
+        valid_start = 0;
         valid_obs = T;
         scratch_doubles = (size_t)(3 * T + 16);
     }
@@ -407,8 +422,17 @@ int main(int argc, char **argv) {
     uint64_t t1 = read_cntvct();
     if (rc != 0) return rc;
 
+    for (uint64_t s = 0; s < N; ++s) {
+        const double *cs = out_c + s * T + valid_start;
+        const double *ts = out_t + s * T + valid_start;
+        for (uint64_t k = 0; k < valid_obs; ++k) {
+            if (!isfinite(cs[k]) || !isfinite(ts[k])) return 16;
+        }
+    }
+
+    uint64_t dt = t1 - t0;
     uint64_t freq = read_cntfrq();
-    uint64_t compute_ns = ((t1 - t0) * 1000000000ULL) / freq;
+    uint64_t compute_ns = (dt / freq) * 1000000000ULL + ((dt % freq) * 1000000000ULL) / freq;
 
     uint64_t *ohdr = (uint64_t *)out_buf;
     ohdr[0] = TSFILT_MAGIC;
@@ -434,11 +458,12 @@ int main(int argc, char **argv) {
     close(ofd);
 
     printf(
-        "TSFILT01 filter=%llu N=%llu T=%llu compute_ns=%llu c0_mid=%.9f\n",
+        "TSFILT01 filter=%llu N=%llu T=%llu compute_ns=%llu cntfrq_hz=%llu c0_mid=%.9f\n",
         (unsigned long long)ftype,
         (unsigned long long)N,
         (unsigned long long)T,
         (unsigned long long)compute_ns,
+        (unsigned long long)freq,
         out_c[T / 2]
     );
 

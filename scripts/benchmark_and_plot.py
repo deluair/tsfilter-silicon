@@ -4,13 +4,13 @@
 Benchmarks 4 engines on identical primary-source FRED macroeconomic panels:
   1. dist/tsfilter_arm64         (Raw ARM64 + 128-bit NEON, 0 libc, 0 libm)
   2. baselines/c/tsfilter_c_simd (Matched 2-series <arm_neon.h> C, clang -O3 -mcpu=native)
-  3. baselines/c/tsfilter_c      (Strict scalar IEEE-754 C, clang -O3 -mcpu=native)
+  3. baselines/c/tsfilter_c      (Portable C, clang -O3 -mcpu=native, auto-vectorized)
   4. Python statsmodels / numpy  (hpfilter, bkfilter, cffilter, np.linalg.lstsq)
 
 Uses interleaved trials (after warmups) to eliminate thermal/ordering drift, records
-both hardware-counter compute latency (CNTVCT_EL0 @ 24 MHz) and end-to-end wall time,
-writes machine-readable receipts to `benchmarks/results.json`, and renders
-`assets/tsfilter_benchmark.png`.
+both hardware-counter compute latency (CNTVCT_EL0 / CNTFRQ_EL0 per native binary;
+perf_counter_ns for Python) and end-to-end wall time, writes machine-readable receipts
+to `benchmarks/results.json`, and renders `assets/tsfilter_benchmark.png`.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ import datetime as dt
 import decimal
 import hashlib
 import json
+import math
 import pathlib
 import re
 import statistics
@@ -156,20 +157,24 @@ def benchmark_workload(
     n_warmup: int = 2,
     n_trials: int = 15,
     td: pathlib.Path,
-) -> tuple[dict, np.ndarray]:
+) -> tuple[dict, np.ndarray, dict[str, int]]:
     N, T = Y.shape
     in_p = write_tsfilter_input(td / f"{label}.in", Y, filter_type, **params)
     out_paths = {
         "arm64": td / f"{label}_arm64.out",
         "c_simd": td / f"{label}_simd.out",
-        "c_scalar": td / f"{label}_c.out",
+        "c_portable": td / f"{label}_c.out",
     }
-    bins = {"arm64": BIN_ARM64, "c_simd": BIN_SIMD, "c_scalar": BIN_C}
+    bins = {"arm64": BIN_ARM64, "c_simd": BIN_SIMD, "c_portable": BIN_C}
+    freq_map: dict[str, int] = {}
 
     # Warmup all 4 engines
     for _ in range(n_warmup):
         for k, b in bins.items():
-            subprocess.run([str(b), str(in_p), str(out_paths[k])], check=True, capture_output=True)
+            proc = subprocess.run([str(b), str(in_p), str(out_paths[k])], check=True, capture_output=True, text=True)
+            m_f = re.search(r"cntfrq_hz=(\d+)", proc.stdout)
+            if m_f:
+                freq_map[k] = int(m_f.group(1))
         _py_run_batch(Y, filter_type, params)
 
     comp_ns: dict[str, list[int]] = {k: [] for k in (*bins.keys(), "python")}
@@ -177,7 +182,7 @@ def benchmark_workload(
     last_out: dict[str, np.ndarray] = {}
 
     # Interleaved trials rotating engine order each trial
-    order = ["arm64", "c_simd", "c_scalar", "python"]
+    order = ["arm64", "c_simd", "c_portable", "python"]
     for trial in range(n_trials):
         rot = order[trial % 4 :] + order[: trial % 4]
         for eng in rot:
@@ -196,7 +201,13 @@ def benchmark_workload(
                 last_out[eng] = parsed["cycle"]
 
     def _max_diff(a: np.ndarray, b: np.ndarray) -> float:
-        mask = ~np.isnan(a)
+        nan_a = np.isnan(a)
+        nan_b = np.isnan(b)
+        if not np.array_equal(nan_a, nan_b):
+            raise RuntimeError(
+                f"NaN mask mismatch in {label}: a has {int(nan_a.sum())} NaNs vs b has {int(nan_b.sum())} NaNs"
+            )
+        mask = ~nan_a
         return float(np.max(np.abs(a[mask] - b[mask])))
 
     med_comp_us = {k: statistics.median(v) / 1e3 for k, v in comp_ns.items()}
@@ -213,15 +224,15 @@ def benchmark_workload(
         "median_wall_us": med_wall_us,
         "compute_series_per_sec": throughput_s_per_sec,
         "speedup_arm64_vs_python_compute": med_comp_us["python"] / med_comp_us["arm64"],
-        "speedup_arm64_vs_c_scalar_compute": med_comp_us["c_scalar"] / med_comp_us["arm64"],
+        "speedup_arm64_vs_c_portable_compute": med_comp_us["c_portable"] / med_comp_us["arm64"],
         "speedup_arm64_vs_c_simd_compute": med_comp_us["c_simd"] / med_comp_us["arm64"],
         "max_abs_diff_cycle": {
             "arm64_vs_python": _max_diff(last_out["arm64"], last_out["python"]),
-            "arm64_vs_c_scalar": _max_diff(last_out["arm64"], last_out["c_scalar"]),
+            "arm64_vs_c_portable": _max_diff(last_out["arm64"], last_out["c_portable"]),
             "arm64_vs_c_simd": _max_diff(last_out["arm64"], last_out["c_simd"]),
         },
     }
-    return rec, last_out["arm64"]
+    return rec, last_out["arm64"], freq_map
 
 
 def render_chart(
@@ -229,6 +240,10 @@ def render_chart(
     usrec_q: np.ndarray,
     gdpc1_cycles: dict[str, np.ndarray],
     monthly_results: dict[str, dict],
+    bin_stats: dict,
+    freq_map: dict[str, int],
+    q_max_py_err: float,
+    m_hp_py_err: float,
     out_png: pathlib.Path,
 ) -> None:
     plt.rcParams.update(
@@ -258,11 +273,12 @@ def render_chart(
         fontweight="bold",
         color="#F8FAFC",
     )
+    bin_kib = bin_stats["total_bytes"] / 1024.0
     fig.text(
         0.075,
         0.918,
-        "Raw 16.2 KiB ARM64 NEON binary (0 libc / 0 libm) verified to 13–15 digits vs StataNow 19.5 SE & statsmodels on primary-source FRED panels",
-        fontsize=9.6,
+        f"Raw {bin_kib:.1f} KiB ARM64 NEON binary (0 libc / 0 libm) · Quarterly max |Δc| <= {q_max_py_err:.2e} vs statsmodels/Stata receipt (Monthly HP λ=129,600: {m_hp_py_err:.2e})",
+        fontsize=9.4,
         color="#94A3B8",
     )
 
@@ -283,37 +299,38 @@ def render_chart(
 
     ax1.axhline(0.0, color="#475569", linewidth=0.9, linestyle="--", zorder=2)
 
-    # Plot 100 * log-cycle (% deviation from trend)
+    # Plot 100 * log-cycle (log-percentage points)
     ax1.plot(dates_q, 100.0 * gdpc1_cycles["hp"], color="#22D3EE", linewidth=1.8, label="Hodrick–Prescott (λ = 1600, O(T) Pentadiagonal)", zorder=5)
-    ax1.plot(dates_q, 100.0 * gdpc1_cycles["ham"], color="#F5B700", linewidth=1.7, label="Hamilton (2018) Regression (h = 8, p = 4)", zorder=4)
+    ax1.plot(dates_q, 100.0 * gdpc1_cycles["ham"], color="#F5B700", linewidth=1.7, label="Hamilton (2018) Full-Sample OLS (h = 8, p = 4)", zorder=4)
     ax1.plot(dates_q, 100.0 * gdpc1_cycles["bk"], color="#A78BFA", linewidth=1.45, linestyle="-", label="Baxter–King (1999) Band-Pass ([6, 32], K = 12)", zorder=4)
     ax1.plot(dates_q, 100.0 * gdpc1_cycles["cf"], color="#FB7185", linewidth=1.3, linestyle="--", alpha=0.92, label="Christiano–Fitzgerald (2003) Asymmetric ([6, 32], drift)", zorder=3)
 
-    # Subtle callouts for 2020 COVID trough and Hamilton vs HP divergence
+    # Callout for 2020Q2 COVID trough (exact log-pp and exact percentage equivalent)
     covid_idx = int(np.nanargmin(gdpc1_cycles["hp"]))
     covid_dt = dates_q[covid_idx]
     covid_val = 100.0 * gdpc1_cycles["hp"][covid_idx]
+    covid_pct = (math.exp(covid_val / 100.0) - 1.0) * 100.0
     ax1.annotate(
-        f"2020Q2 COVID-19\nHP: {covid_val:.1f}%",
+        f"2020Q2 COVID-19\nHP: {covid_val:.2f} log-pp ({covid_pct:.2f}%)",
         xy=(covid_dt, covid_val),
-        xytext=(dt.datetime(2009, 6, 1), -10.8),
-        fontsize=8.3,
+        xytext=(dt.datetime(2005, 6, 1), -10.8),
+        fontsize=8.2,
         color="#E2E8F0",
         arrowprops={"arrowstyle": "->", "color": "#22D3EE", "lw": 1.0},
         bbox={"boxstyle": "round,pad=0.3", "facecolor": "#0F172A", "edgecolor": "#22D3EE", "lw": 0.8},
     )
 
     ax1.set_title(
-        "A. U.S. Real GDP Cyclical Component (FRED GDPC1, % Deviation from Trend; Shaded = Official NBER Recessions)",
+        "A. U.S. Real GDP Cyclical Component (FRED GDPC1, 100 × log-cycle [log-pp]; Shaded = Official NBER Recessions)",
         loc="left",
         fontsize=10.8,
         fontweight="bold",
         color="#F1F5F9",
         pad=8,
     )
-    ax1.set_ylabel("Cycle (% of Trend)", fontsize=9.8, color="#CBD5E1")
+    ax1.set_ylabel("Cycle (log-pp = 100 × Δ ln GDP)", fontsize=9.5, color="#CBD5E1")
     ax1.set_xlim(dt.datetime(1959, 6, 1), dt.datetime(2026, 6, 1))
-    ax1.set_ylim(-12.5, 8.8)
+    ax1.set_ylim(-12.5, 11.2)
     ax1.xaxis.set_major_locator(mdates.YearLocator(5))
     ax1.xaxis.set_major_formatter(mdates.DateFormatter("%Y"))
     ax1.grid(True, color=grid_col, linewidth=0.6, alpha=0.8)
@@ -340,9 +357,9 @@ def render_chart(
         "Christiano–Fitzgerald\n([18, 96], O(T²), drift)",
     ]
     engines = [
-        ("arm64", "Raw ARM64 NEON (16.2 KiB, 0 libc)", "#22D3EE"),
+        ("arm64", f"Raw ARM64 NEON ({bin_kib:.1f} KiB, 0 libc)", "#22D3EE"),
         ("c_simd", "NEON-Intrinsics C (clang -O3)", "#38BDF8"),
-        ("c_scalar", "Strict Scalar C (clang -O3)", "#F5B700"),
+        ("c_portable", "Portable C (clang -O3, auto-vec)", "#F5B700"),
         ("python", "Python statsmodels / numpy", "#FB7185"),
     ]
 
@@ -372,7 +389,7 @@ def render_chart(
     ax2.set_xticklabels(filter_labels, fontsize=9.3, color="#E2E8F0")
     ax2.set_ylabel("Compute Latency (ms, log scale — lower is faster)", fontsize=9.4, color="#CBD5E1")
     ax2.set_title(
-        "B. 4-Engine Compute Latency on Real 128-Series Monthly FRED + 50-State Panel (N = 128, T = 429; Median of 15 Interleaved Trials, CNTVCT_EL0)",
+        "B. 4-Engine Compute Latency on Real 128-Series Monthly FRED + 50-State Panel (N = 128, T = 429; Median of 15 Interleaved Trials)",
         loc="left",
         fontsize=10.5,
         fontweight="bold",
@@ -389,17 +406,19 @@ def render_chart(
         frameon=True,
         facecolor="#0F172A",
         edgecolor="#334155",
-        fontsize=8.3,
+        fontsize=8.1,
     )
     for txt in leg2.get_texts():
         txt.set_color("#E2E8F0")
 
+    arm_mhz = freq_map.get("arm64", 24_000_000) / 1e6
+    c_mhz = freq_map.get("c_portable", 1_000_000_000) / 1e6
     fig.text(
         0.075,
-        0.018,
-        "Source: Federal Reserve Economic Data (FRED, St. Louis Fed) & NBER USREC. Hardware: Apple M5, CNTVCT_EL0 24 MHz counter (~41.7 ns tick).\n"
-        "Compute bars exclude macOS process launch (~3.0–3.5 ms); full compute and end-to-end wall-clock receipts are recorded in benchmarks/results.json.",
-        fontsize=8.0,
+        0.016,
+        f"Source: Federal Reserve Economic Data (FRED, St. Louis Fed) & NBER USREC. Hardware: Apple M5. Native clocks: CNTVCT_EL0 (ARM64 {arm_mhz:.0f} MHz macOS 14 SDK; Clang C {c_mhz:.0f} MHz host SDK); Python: perf_counter_ns().\n"
+        "Compute bars exclude macOS process launch (~2.5–3.5 ms); end-to-end wall-clock & full per-binary receipts are recorded in benchmarks/results.json.",
+        fontsize=7.8,
         color="#94A3B8",
     )
 
@@ -436,55 +455,72 @@ def main() -> None:
     q_results: dict[str, dict] = {}
     m_results: dict[str, dict] = {}
     gdpc1_cycles: dict[str, np.ndarray] = {}
+    freq_map: dict[str, int] = {}
 
     with tempfile.TemporaryDirectory() as td_s:
         td = pathlib.Path(td_s)
         print("Running interleaved 4-engine benchmarks on 32x263 quarterly FRED panel...")
         for key, ft, params in quarterly_specs:
-            rec, cyc = benchmark_workload(key, Y_q, ft, params, n_warmup=2, n_trials=15, td=td)
+            rec, cyc, fmap = benchmark_workload(key, Y_q, ft, params, n_warmup=2, n_trials=15, td=td)
+            freq_map.update(fmap)
             q_results[key] = rec
             gdpc1_cycles[key.split("_")[1]] = cyc[0]
             mc = rec["median_compute_us"]
             print(
                 f"  {key:6s} (32x263) | arm64={mc['arm64']:7.1f}us  simd_c={mc['c_simd']:7.1f}us  "
-                f"c={mc['c_scalar']:7.1f}us  py={mc['python']:9.1f}us | "
-                f"vs_py={rec['speedup_arm64_vs_python_compute']:5.1f}x  vs_c={rec['speedup_arm64_vs_c_scalar_compute']:.2f}x  vs_simd={rec['speedup_arm64_vs_c_simd_compute']:.2f}x"
+                f"c={mc['c_portable']:7.1f}us  py={mc['python']:9.1f}us | "
+                f"vs_py={rec['speedup_arm64_vs_python_compute']:5.1f}x  vs_c={rec['speedup_arm64_vs_c_portable_compute']:.2f}x  vs_simd={rec['speedup_arm64_vs_c_simd_compute']:.2f}x"
             )
 
         print("Running interleaved 4-engine benchmarks on 128x429 monthly FRED + 50-state panel...")
         for key, ft, params in monthly_specs:
-            rec, _ = benchmark_workload(key, Y_m, ft, params, n_warmup=2, n_trials=15, td=td)
+            rec, _, fmap = benchmark_workload(key, Y_m, ft, params, n_warmup=2, n_trials=15, td=td)
+            freq_map.update(fmap)
             m_results[key] = rec
             mc = rec["median_compute_us"]
             print(
                 f"  {key:6s} (128x429)| arm64={mc['arm64']:7.1f}us  simd_c={mc['c_simd']:7.1f}us  "
-                f"c={mc['c_scalar']:7.1f}us  py={mc['python']:9.1f}us | "
-                f"vs_py={rec['speedup_arm64_vs_python_compute']:5.1f}x  vs_c={rec['speedup_arm64_vs_c_scalar_compute']:.2f}x  vs_simd={rec['speedup_arm64_vs_c_simd_compute']:.2f}x"
+                f"c={mc['c_portable']:7.1f}us  py={mc['python']:9.1f}us | "
+                f"vs_py={rec['speedup_arm64_vs_python_compute']:5.1f}x  vs_c={rec['speedup_arm64_vs_c_portable_compute']:.2f}x  vs_simd={rec['speedup_arm64_vs_c_simd_compute']:.2f}x"
             )
 
-        # StataNow 19.5 SE receipt parity table
-        stata_parity: dict[str, dict[str, float]] = {}
+        # Saved StataNow 19.5 SE receipt parity table (cycle and trend)
+        stata_parity_cycle: dict[str, dict[str, float]] = {}
+        stata_parity_trend: dict[str, dict[str, float]] = {}
         cf_nodrift_in = write_tsfilter_input(td / "q_cfn.in", Y_q, FILTER_CF, p_low=6.0, p_high=32.0, drift=False)
         subprocess.run([str(BIN_ARM64), str(cf_nodrift_in), str(td / "q_cfn.out")], check=True, capture_output=True)
-        cfn_cyc = read_tsfilter_output(td / "q_cfn.out")["cycle"]
+        cfn_out = read_tsfilter_output(td / "q_cfn.out")
 
-        # Re-read full quarterly cycles for Stata comparison
+        # Re-read full quarterly cycles & trends for Stata comparison
         full_q_cyc = {}
+        full_q_trd = {}
         for key, ft, params in quarterly_specs:
             inp = write_tsfilter_input(td / f"p_{key}.in", Y_q, ft, **params)
             subprocess.run([str(BIN_ARM64), str(inp), str(td / f"p_{key}.out")], check=True, capture_output=True)
-            full_q_cyc[key.split("_")[1]] = read_tsfilter_output(td / f"p_{key}.out")["cycle"]
+            parsed = read_tsfilter_output(td / f"p_{key}.out")
+            full_q_cyc[key.split("_")[1]] = parsed["cycle"]
+            full_q_trd[key.split("_")[1]] = parsed["trend"]
         full_q_cyc["cfd"] = full_q_cyc["cf"]
-        full_q_cyc["cfn"] = cfn_cyc
+        full_q_trd["cfd"] = full_q_trd["cf"]
+        full_q_cyc["cfn"] = cfn_out["cycle"]
+        full_q_trd["cfn"] = cfn_out["trend"]
 
         for fred_id, st_pfx in [("GDPC1", "gdpc1"), ("INDPRO", "indpro"), ("UNRATE", "unrate"), ("FEDFUNDS", "fedfunds")]:
             idx = q_cols.index(fred_id)
-            stata_parity[fred_id] = {}
+            stata_parity_cycle[fred_id] = {}
+            stata_parity_trend[fred_id] = {}
             for sk in ("hp", "bk", "cfd", "cfn", "ham"):
                 st_c = df_st[f"{st_pfx}_{sk}_c"].to_numpy(dtype=np.float64)
+                st_t = df_st[f"{st_pfx}_{sk}_t"].to_numpy(dtype=np.float64)
                 arm_c = full_q_cyc[sk][idx]
+                arm_t = full_q_trd[sk][idx]
+                if not np.array_equal(np.isnan(arm_c), np.isnan(st_c)):
+                    raise RuntimeError(f"Stata cycle NaN mask mismatch for {fred_id} {sk}")
+                if not np.array_equal(np.isnan(arm_t), np.isnan(st_t)):
+                    raise RuntimeError(f"Stata trend NaN mask mismatch for {fred_id} {sk}")
                 mask = ~np.isnan(st_c)
-                stata_parity[fred_id][sk] = float(np.max(np.abs(arm_c[mask] - st_c[mask])))
+                stata_parity_cycle[fred_id][sk] = float(np.max(np.abs(arm_c[mask] - st_c[mask])))
+                stata_parity_trend[fred_id][sk] = float(np.max(np.abs(arm_t[mask] - st_t[mask])))
 
         # 60-digit exact Decimal HP(1600) check on GDPC1
         c_ex60 = _hp_exact_60(Y_q[0], 1600)
@@ -495,22 +531,38 @@ def main() -> None:
             "arm64_vs_statsmodels": float(np.max(np.abs(gdpc1_cycles["hp"] - sm_hp_g))),
         }
 
+    bin_stats = _binary_stats()
     results = {
         "timestamp_utc": dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "hardware": _cpu_brand(),
-        "timer": "Apple Silicon CNTVCT_EL0 / CNTFRQ_EL0 (24 MHz, ~41.7 ns tick)",
-        "binary": _binary_stats(),
+        "timer": {
+            "arm64_cntfrq_hz": freq_map["arm64"],
+            "c_simd_cntfrq_hz": freq_map["c_simd"],
+            "c_portable_cntfrq_hz": freq_map["c_portable"],
+            "python_clock": "time.perf_counter_ns()",
+            "note": (
+                "Native binaries read Apple Silicon CNTVCT_EL0 scaled by their own CNTFRQ_EL0 via "
+                "overflow-safe integer arithmetic ((dt / freq) * 1e9 + ((dt % freq) * 1e9) / freq). "
+                "dist/tsfilter_arm64 stamps LC_BUILD_VERSION macOS 14.0 SDK (24 MHz virtualized "
+                "CNTFRQ_EL0, ~41.7 ns tick); Clang C baselines link against the host macOS SDK "
+                "(1 GHz CNTFRQ_EL0, 1 ns tick). Python timings use time.perf_counter_ns()."
+            ),
+        },
+        "binary": bin_stats,
         "quarterly_panel_32x263": q_results,
         "monthly_panel_128x429": m_results,
-        "stata_19_5_se_parity_max_abs_cycle": stata_parity,
+        "stata_19_5_se_parity_max_abs_cycle": stata_parity_cycle,
+        "stata_19_5_se_parity_max_abs_trend": stata_parity_trend,
         "gdpc1_hp1600_60digit_exact": hp_exact_receipt,
     }
     res_path = REPO_ROOT / "benchmarks" / "results.json"
     res_path.parent.mkdir(parents=True, exist_ok=True)
     res_path.write_bytes((json.dumps(results, indent=2) + "\n").encode("utf-8"))
 
+    q_max_py_err = max(r["max_abs_diff_cycle"]["arm64_vs_python"] for r in q_results.values())
+    m_hp_py_err = m_results["m_hp"]["max_abs_diff_cycle"]["arm64_vs_python"]
     png_path = REPO_ROOT / "assets" / "tsfilter_benchmark.png"
-    render_chart(dates_q, usrec_q, gdpc1_cycles, m_results, png_path)
+    render_chart(dates_q, usrec_q, gdpc1_cycles, m_results, bin_stats, freq_map, q_max_py_err, m_hp_py_err, png_path)
     print(f"SAVED {res_path} and {png_path} ({png_path.stat().st_size} bytes)")
 
 

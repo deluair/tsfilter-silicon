@@ -101,8 +101,9 @@ def _cody_waite_pio2() -> tuple[float, float, float]:
 
 
 def emit_sin_f64_subroutine(asm: Arm64Asm, fn_label: str = "_sin_f64") -> None:
-    """Emit zero-libm FP64 sin(d0) -> d0 (< 1 ULP over |x| <= 1e6) via Cody-Waite + Taylor.
+    """Emit zero-libm FP64 sin(d0) -> d0 via 3-term Cody-Waite reduction + degree-15/16 Taylor.
 
+    Measured over |x| <= 1e6: <= 1.6e-16 max abs error (~2.1 ULP random, ~13.1 ULP near zeros).
     Preserves x0-x8, x19-x28, d8-d31, FP, LR. Clobbers x9, d0-d6.
     """
     pio2_hi, pio2_mid, pio2_lo = _cody_waite_pio2()
@@ -260,6 +261,28 @@ def emit_hp_kernel(asm: Arm64Asm, fn_label: str = "_run_hp") -> None:
     asm.stp_pre(25, 26, SP, -16)
     asm.stp_pre(27, 28, SP, -16)
 
+    pair_done = f"{fn_label}_pair_done"
+
+    # Special-case exact HP identity lambda == 0.0 -> trend = y, cycle = 0.0 (zero detrending cancellation!)
+    asm.fcmp_d_zero(16)
+    asm.b_cond("ne", f"{fn_label}_lam_pos")
+    asm.mul(3, 23, 24)  # N * T (>= 4)
+    asm.mov(0, 19)  # Y_base
+    asm.mov(1, 20)  # out_cycle_base
+    asm.mov(2, 21)  # out_trend_base
+    asm.movz(4, 0)  # IEEE-754 +0.0
+    asm.label(f"{fn_label}_lam0_loop")
+    asm.ldr(5, 0, 0)
+    asm.add_imm(0, 0, 8)
+    asm.str(4, 1, 0)
+    asm.add_imm(1, 1, 8)
+    asm.str(5, 2, 0)
+    asm.add_imm(2, 2, 8)
+    asm.subs_imm(3, 3, 1)
+    asm.b_cond("ne", f"{fn_label}_lam0_loop")
+    asm.b(pair_done)
+    asm.label(f"{fn_label}_lam_pos")
+
     # Compute scratch pointers:
     # x25 = d_arr, x26 = r_arr, x27 = l1_arr, x28 = l2_arr
     # Also pack_y = x22, pack_c = x22 + 16*T, pack_t = x22 + 32*T
@@ -342,7 +365,13 @@ def emit_hp_kernel(asm: Arm64Asm, fn_label: str = "_run_hp") -> None:
     asm.fmsub_d(0, 1, 3, 0)
     asm.label(no_tm2)
 
-    # Singularity guard: d[t] must be > 0.0 (and not NaN)
+    # Singularity & overflow guard: d[t] must be > 0.0 and finite (rejects NaN, <=0, +Inf)
+    asm.fmov_x_d(6, 0)
+    asm.ubfx(6, 6, 52, 11)
+    asm.cmp_imm(6, 2047)
+    asm.b_cond("ne", f"{fn_label}_piv_fin")
+    emit_exit(asm, 16)
+    asm.label(f"{fn_label}_piv_fin")
     asm.fcmp_d_zero(0)
     asm.b_cond("gt", piv_ok)
     emit_exit(asm, 16)
@@ -374,6 +403,12 @@ def emit_hp_kernel(asm: Arm64Asm, fn_label: str = "_run_hp") -> None:
     asm.fmsub_d(0, 1, 2, 0)  # s1 -= d[t-1]*l1[t-1]*l2[t-1]
     asm.label(no_l1_sub)
     asm.fmul_d(0, 0, 5)  # l1[t] = s1 * r[t]
+    asm.fmov_x_d(6, 0)
+    asm.ubfx(6, 6, 52, 11)
+    asm.cmp_imm(6, 2047)
+    asm.b_cond("ne", f"{fn_label}_l1_fin")
+    emit_exit(asm, 16)
+    asm.label(f"{fn_label}_l1_fin")
     asm.str_d_reg_lsl3(0, 27, 0)
     asm.label(skip_l1)
 
@@ -381,6 +416,12 @@ def emit_hp_kernel(asm: Arm64Asm, fn_label: str = "_run_hp") -> None:
     asm.cmp(0, 3)
     asm.b_cond("hi", skip_l2)
     asm.fmul_d(0, 16, 5)
+    asm.fmov_x_d(6, 0)
+    asm.ubfx(6, 6, 52, 11)
+    asm.cmp_imm(6, 2047)
+    asm.b_cond("ne", f"{fn_label}_l2_fin")
+    emit_exit(asm, 16)
+    asm.label(f"{fn_label}_l2_fin")
     asm.str_d_reg_lsl3(0, 28, 0)
     asm.label(skip_l2)
 
@@ -400,7 +441,6 @@ def emit_hp_kernel(asm: Arm64Asm, fn_label: str = "_run_hp") -> None:
     asm.add(25, 15, 14)  # x25 = pack_t
 
     pair_loop = f"{fn_label}_pair_loop"
-    pair_done = f"{fn_label}_pair_done"
     has_two = f"{fn_label}_has_two"
     pack_ready = f"{fn_label}_pack_ready"
     fwd_loop = f"{fn_label}_fwd_loop"
@@ -859,11 +899,17 @@ def emit_hamilton_kernel(asm: Arm64Asm, fn_label: str = "_run_hamilton") -> None
     asm.b_cond("ne", normf_loop)
     asm.fsqrt_2d(0, 0)  # v0 = [r_jj_0, r_jj_1]
 
-    # Singularity check on BOTH lanes: r_jj > tol * norm0 AND r_jj > 0 (rejects NaN & 0)
+    # Singularity & overflow check on BOTH lanes: finite r_jj > tol * norm0 AND r_jj > 0
     asm.ldr_d_lit(3, f"{fn_label}_sing_tol")
     asm.dup_2d_elem0(3, 3)
     asm.fmul_2d(4, 16, 3)  # v4 = tol * norm0
-    # Lane 0: d0 vs d4 (must be > d4 and > 0)
+    # Lane 0: d0 must be finite, > 0, and > d4
+    asm.fmov_x_d(14, 0)
+    asm.ubfx(14, 14, 52, 11)
+    asm.cmp_imm(14, 2047)
+    asm.b_cond("ne", f"{fn_label}_l0_fin")
+    emit_exit(asm, 16)
+    asm.label(f"{fn_label}_l0_fin")
     asm.fcmp_d_zero(0)
     asm.b_cond("gt", f"{fn_label}_l0_pos")
     emit_exit(asm, 16)
@@ -875,6 +921,11 @@ def emit_hamilton_kernel(asm: Arm64Asm, fn_label: str = "_run_hamilton") -> None
     # Lane 1: extract via umov_x_d1 + fmov_d_x
     asm.umov_x_d1(14, 0)
     asm.fmov_d_x(5, 14)
+    asm.ubfx(14, 14, 52, 11)
+    asm.cmp_imm(14, 2047)
+    asm.b_cond("ne", f"{fn_label}_l1_fin")
+    emit_exit(asm, 16)
+    asm.label(f"{fn_label}_l1_fin")
     asm.umov_x_d1(15, 4)
     asm.fmov_d_x(6, 15)
     asm.fcmp_d_zero(5)
@@ -1070,6 +1121,28 @@ def emit_bk_kernel(asm: Arm64Asm, fn_label: str = "_run_bk") -> None:
     asm.stp_pre(FP, LR, SP, -16)
     asm.stp_pre(25, 26, SP, -16)
     asm.stp_pre(27, 28, SP, -16)
+
+    pair_done = f"{fn_label}_pair_done"
+
+    # Special-case exact HP identity lambda == 0.0 -> trend = y, cycle = 0.0 (zero detrending cancellation!)
+    asm.fcmp_d_zero(16)
+    asm.b_cond("ne", f"{fn_label}_lam_pos")
+    asm.mul(3, 23, 24)  # N * T (>= 4)
+    asm.mov(0, 19)  # Y_base
+    asm.mov(1, 20)  # out_cycle_base
+    asm.mov(2, 21)  # out_trend_base
+    asm.movz(4, 0)  # IEEE-754 +0.0
+    asm.label(f"{fn_label}_lam0_loop")
+    asm.ldr(5, 0, 0)
+    asm.add_imm(0, 0, 8)
+    asm.str(4, 1, 0)
+    asm.add_imm(1, 1, 8)
+    asm.str(5, 2, 0)
+    asm.add_imm(2, 2, 8)
+    asm.subs_imm(3, 3, 1)
+    asm.b_cond("ne", f"{fn_label}_lam0_loop")
+    asm.b(pair_done)
+    asm.label(f"{fn_label}_lam_pos")
 
     # Pointers:
     # pack_y = x22, pack_c = x26, pack_t = x27, a_arr = x28
@@ -1275,6 +1348,28 @@ def emit_cf_kernel(asm: Arm64Asm, fn_label: str = "_run_cf") -> None:
     asm.stp_pre(FP, LR, SP, -16)
     asm.stp_pre(25, 26, SP, -16)
     asm.stp_pre(27, 28, SP, -16)
+
+    pair_done = f"{fn_label}_pair_done"
+
+    # Special-case exact HP identity lambda == 0.0 -> trend = y, cycle = 0.0 (zero detrending cancellation!)
+    asm.fcmp_d_zero(16)
+    asm.b_cond("ne", f"{fn_label}_lam_pos")
+    asm.mul(3, 23, 24)  # N * T (>= 4)
+    asm.mov(0, 19)  # Y_base
+    asm.mov(1, 20)  # out_cycle_base
+    asm.mov(2, 21)  # out_trend_base
+    asm.movz(4, 0)  # IEEE-754 +0.0
+    asm.label(f"{fn_label}_lam0_loop")
+    asm.ldr(5, 0, 0)
+    asm.add_imm(0, 0, 8)
+    asm.str(4, 1, 0)
+    asm.add_imm(1, 1, 8)
+    asm.str(5, 2, 0)
+    asm.add_imm(2, 2, 8)
+    asm.subs_imm(3, 3, 1)
+    asm.b_cond("ne", f"{fn_label}_lam0_loop")
+    asm.b(pair_done)
+    asm.label(f"{fn_label}_lam_pos")
     asm.sub_imm(SP, SP, 32)
     # [SP+0]  = B_arr
     # [SP+8]  = Bt_arr
@@ -1667,7 +1762,7 @@ def build_tsfilter_binary(out_path: pathlib.Path | None = None) -> dict:
     asm.subs_imm(6, 6, 1)
     asm.b_cond("ne", "_fin_scan")
 
-    # Save main locals on 96-byte stack frame:
+    # Save main locals on 112-byte stack frame:
     # [SP+0]  = filter_type
     # [SP+8]  = in_ptr
     # [SP+16] = file_size
@@ -1679,7 +1774,9 @@ def build_tsfilter_binary(out_path: pathlib.Path | None = None) -> dict:
     # [SP+64] = param_u1
     # [SP+72] = out_path (x28)
     # [SP+80] = compute_ns
-    asm.sub_imm(SP, SP, 96)
+    # [SP+88] = cntfrq_hz
+    # [SP+96] = valid_start_per_series
+    asm.sub_imm(SP, SP, 112)
     asm.str(19, SP, 0)  # filter_type
     asm.str(25, SP, 8)  # in_ptr
     asm.str(26, SP, 16)  # file_size
@@ -1713,6 +1810,8 @@ def build_tsfilter_binary(out_path: pathlib.Path | None = None) -> dict:
     asm.b_cond("ge", "_hp_lam_ok")
     emit_exit(asm, 15)
     asm.label("_hp_lam_ok")
+    asm.movz(0, 0)
+    asm.str(0, SP, 96)  # valid_start = 0
     asm.str(24, SP, 48)  # valid_obs = T
     # scratch_bytes = 80 * T + 4096
     asm.movz(0, 80)
@@ -1748,6 +1847,7 @@ def build_tsfilter_binary(out_path: pathlib.Path | None = None) -> dict:
     # valid_obs = T - h - p + 1
     asm.add(0, 9, 10)
     asm.sub_imm(0, 0, 1)  # t0 = h + p - 1
+    asm.str(0, SP, 96)  # valid_start = t0
     asm.sub(1, 24, 0)  # T_eff
     asm.str(1, SP, 48)
     # scratch_bytes = 48*T + (p+1)*T_eff*16 + (p+1)*(p+3)*16 + 4096
@@ -1803,6 +1903,7 @@ def build_tsfilter_binary(out_path: pathlib.Path | None = None) -> dict:
     asm.b_cond("hs", "_bk_t_ok")
     emit_exit(asm, 15)
     asm.label("_bk_t_ok")
+    asm.str(9, SP, 96)  # valid_start = K
     asm.sub(1, 24, 0)  # valid_obs = T - 2*K
     asm.str(1, SP, 48)
     # scratch_bytes = 64*T + 4096
@@ -1839,6 +1940,8 @@ def build_tsfilter_binary(out_path: pathlib.Path | None = None) -> dict:
     asm.b_cond("ls", "_cf_drift_ok")
     emit_exit(asm, 15)
     asm.label("_cf_drift_ok")
+    asm.movz(0, 0)
+    asm.str(0, SP, 96)  # valid_start = 0
     asm.str(24, SP, 48)  # valid_obs = T
     # scratch_bytes = 64*T + 4096
     asm.lsl_imm(0, 24, 6)
@@ -1899,14 +2002,55 @@ def build_tsfilter_binary(out_path: pathlib.Path | None = None) -> dict:
 
     asm.label("_after_compute")
     asm.mrs_cntvct_el0(0)  # t1
-    asm.sub(0, 0, 28)  # dt_ticks
-    asm.mrs_cntfrq_el0(1)  # freq_hz
+    asm.sub(0, 0, 28)  # x0 = dt_ticks
+    asm.mrs_cntfrq_el0(1)  # x1 = freq_hz
+    asm.str(1, SP, 88)  # save cntfrq_hz for stdout
     asm.mov_imm64(2, 1_000_000_000)
-    asm.mul(0, 0, 2)
-    asm.udiv(0, 0, 1)  # compute_ns
+    # Overflow-safe ns conversion: (dt / freq) * 1e9 + ((dt % freq) * 1e9) / freq
+    asm.udiv(3, 0, 1)  # x3 = q = dt / freq
+    asm.msub(4, 3, 1, 0)  # x4 = r = dt - q * freq
+    asm.mul(3, 3, 2)  # x3 = q * 1e9
+    asm.mul(4, 4, 2)  # x4 = r * 1e9
+    asm.udiv(4, 4, 1)  # x4 = (r * 1e9) / freq
+    asm.add(0, 3, 4)  # x0 = compute_ns
     asm.str(0, SP, 80)
 
+    # Guard all valid output cycle & trend entries against unexpected NaN / Inf -> exit 16
+    asm.ldr(1, SP, 96)  # valid_start
+    asm.lsl_imm(1, 1, 3)  # valid_start * 8
+    asm.lsl_imm(2, 24, 3)  # T * 8
+    asm.ldr(3, SP, 48)  # valid_obs (>= 1)
+    asm.add(4, 20, 1)  # row_c = out_cycle + valid_start * 8
+    asm.add(5, 21, 1)  # row_t = out_trend + valid_start * 8
+    asm.mov(6, 23)  # s_rem = N (>= 1)
+    asm.label("_out_fin_s")
+    asm.mov(7, 4)
+    asm.mov(8, 5)
+    asm.mov(9, 3)
+    asm.label("_out_fin_k")
+    asm.ldr(10, 7, 0)
+    asm.add_imm(7, 7, 8)
+    asm.ubfx(11, 10, 52, 11)
+    asm.cmp_imm(11, 2047)
+    asm.b_cond("ne", "_out_fin_c_ok")
+    emit_exit(asm, 16)
+    asm.label("_out_fin_c_ok")
+    asm.ldr(10, 8, 0)
+    asm.add_imm(8, 8, 8)
+    asm.ubfx(11, 10, 52, 11)
+    asm.cmp_imm(11, 2047)
+    asm.b_cond("ne", "_out_fin_t_ok")
+    emit_exit(asm, 16)
+    asm.label("_out_fin_t_ok")
+    asm.subs_imm(9, 9, 1)
+    asm.b_cond("ne", "_out_fin_k")
+    asm.add(4, 4, 2)
+    asm.add(5, 5, 2)
+    asm.subs_imm(6, 6, 1)
+    asm.b_cond("ne", "_out_fin_s")
+
     # Populate 48-byte output header
+    asm.ldr(0, SP, 80)  # reload compute_ns
     asm.ldr(2, SP, 24)  # out_buf
     asm.mov_imm64(3, TSFILT_MAGIC)
     asm.str(3, 2, 0)
@@ -1937,6 +2081,9 @@ def build_tsfilter_binary(out_path: pathlib.Path | None = None) -> dict:
     emit_write_literal(asm, "_s_ns", b" compute_ns=")
     asm.ldr(0, SP, 80)
     asm.bl("_print_u64")
+    emit_write_literal(asm, "_s_frq", b" cntfrq_hz=")
+    asm.ldr(0, SP, 88)
+    asm.bl("_print_u64")
     emit_write_literal(asm, "_s_mid", b" c0_mid=")
     asm.lsr_imm(1, 24, 1)  # T // 2
     asm.ldr_d_reg_lsl3(0, 20, 1)  # out_cycle[0, T // 2]
@@ -1957,7 +2104,7 @@ def build_tsfilter_binary(out_path: pathlib.Path | None = None) -> dict:
     asm.movz(16, SYS_MUNMAP)
     asm.svc(0x80)
 
-    asm.add_imm(SP, SP, 96)
+    asm.add_imm(SP, SP, 112)
     emit_exit(asm, 0)
 
     # ---- Subroutines ----
