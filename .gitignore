@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.venv/
+*.log
+.DS_Store
+baselines/c/tsfilter_c
+baselines/c/tsfilter_c_simd

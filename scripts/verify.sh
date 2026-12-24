@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Mandatory 6-Gate Local Verification Pipeline for tsfilter-silicon (100% local, $0 CI spend).
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO_ROOT"
+
+echo "=== Gate 1/6: Primary-source FRED dataset SHA-256 manifest verification (read-only) ==="
+python3 - <<'EOF'
+import hashlib, json, pathlib
+
+root = pathlib.Path(".")
+manifest = json.loads((root / "data" / "manifest.json").read_text(encoding="utf-8"))
+
+def check(entry: dict) -> None:
+    p = root / entry["path"]
+    assert p.is_file(), f"Missing data file: {p}"
+    raw = p.read_bytes()
+    assert b"\r" not in raw, f"Non-LF line ending found in {p}"
+    got = hashlib.sha256(raw).hexdigest()
+    assert got == entry["sha256"], f"SHA-256 mismatch for {p}: {got} != {entry['sha256']}"
+
+for sid, entry in manifest["quarterly_raw_series"].items():
+    check(entry)
+for name, entry in manifest["derived_datasets"].items():
+    check(entry)
+print(
+    f"PASS: Verified LF + SHA-256 of {len(manifest['quarterly_raw_series'])} raw FRED CSVs "
+    f"and {len(manifest['derived_datasets'])} derived panels."
+)
+EOF
+
+echo ""
+echo "=== Gate 2/6: Build raw ARM64 NEON binary, strict scalar C, & NEON-intrinsics C baselines ==="
+python3 silicon/build_tsfilter.py
+clang -O3 -mcpu=native -Wall -Wextra -Werror -o baselines/c/tsfilter_c baselines/c/tsfilter_c.c -lm
+clang -O3 -mcpu=native -Wall -Wextra -Werror -o baselines/c/tsfilter_c_simd baselines/c/tsfilter_c_simd.c -lm
+
+echo ""
+echo "=== Gate 3/6: Binary hygiene, codesign, nm -u, NEON opcodes, reg-31 scan & privacy scan ==="
+uv run --with pytest pytest -q tests/test_binary_hygiene.py
+
+echo ""
+echo "=== Gate 4/6: Mathematical parity, StataNow 19.5 SE receipt, statsmodels, C/SIMD C & safety tests ==="
+uv run --with pytest --with statsmodels --with numpy --with pandas pytest -q tests/test_parity.py
+
+echo ""
+echo "=== Gate 5/6: Ruff static lint across silicon/, scripts/, tests/ ==="
+uvx ruff check silicon scripts tests
+
+echo ""
+echo "=== Gate 6/6: Zero-spend local CI guard (no hosted GitHub Actions workflows) ==="
+if [ -d "$REPO_ROOT/.github/workflows" ] && [ -n "$(ls -A "$REPO_ROOT/.github/workflows" 2>/dev/null)" ]; then
+    echo "FAIL: .github/workflows is non-empty"
+    exit 1
+fi
+echo "BILLABLE: none"
+
+echo ""
+echo "ALL 6 VERIFICATION GATES PASSED."
