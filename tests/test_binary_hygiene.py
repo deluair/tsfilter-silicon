@@ -10,7 +10,14 @@ REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 BINARY = REPO_ROOT / "dist" / "tsfilter_arm64"
 
 PRIVATE_PATH_RE = re.compile(
-    "/" + "Users/[A-Za-z0-9_.-]+|" + "/" + "Volumes/[A-Za-z0-9_.-]+|" + r"\$HOME/" + "dotfiles"
+    "/"
+    + "Users/[A-Za-z0-9_.-]+|"
+    + "/"
+    + "home/[A-Za-z0-9_.-]+|"
+    + "/"
+    + "Volumes/[A-Za-z0-9_.-]+|"
+    + r"\$HOME/"
+    + "dotfiles"
 )
 PERSONAL_EMAIL_RE = re.compile(
     r"[A-Za-z0-9._%+-]+@" + r"(?!users\.noreply\.github\.com)[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
@@ -97,7 +104,7 @@ def test_no_private_local_paths_personal_emails_or_workflows() -> None:
 
     # Scan compiled ARM64 binary bytes for leaked local paths
     bin_raw = BINARY.read_bytes()
-    for needle in (b"/" + b"Users/", b"/" + b"Volumes/", b"$HOME/" + b"dotfiles"):
+    for needle in (b"/" + b"Users/", b"/" + b"home/", b"/" + b"Volumes/", b"$HOME/" + b"dotfiles"):
         assert needle not in bin_raw, f"Private path byte pattern {needle!r} found in {BINARY}"
 
     offenders: list[str] = []
