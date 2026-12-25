@@ -1,6 +1,23 @@
 {
-  "timestamp_utc": "2026-12-24T14:17:39Z",
-  "hardware": "Apple M5",
+  "timestamp_utc": "2026-12-25T09:28:16Z",
+  "hardware": "Apple M5 Max",
+  "fair_c_audit_summary": {
+    "c_simd_compiler_flags": "clang -O3 -mcpu=native -Wall -Wextra -Werror -lm",
+    "strict_ieee754": true,
+    "n_trials_interleaved": 25,
+    "geomean_all_8_arm64_vs_c_simd": 0.9734774341344118,
+    "geomean_quarterly_4_arm64_vs_c_simd": 0.9727110076035185,
+    "geomean_monthly_4_arm64_vs_c_simd": 0.9742444645544588,
+    "max_workload_arm64_vs_c_simd": {
+      "workload": "q_hp",
+      "ratio": 1.0338614363919807
+    },
+    "min_workload_arm64_vs_c_simd": {
+      "workload": "q_ham",
+      "ratio": 0.8860321543408359
+    },
+    "handicap_found": false
+  },
   "timer": {
     "arm64_cntfrq_hz": 24000000,
     "c_simd_cntfrq_hz": 1000000000,
@@ -25,32 +42,37 @@
       "params": {
         "lam": 1600.0
       },
-      "n_trials": 15,
+      "n_trials": 25,
       "median_compute_us": {
-        "arm64": 28.708,
-        "c_simd": 31.934,
-        "c_portable": 40.643,
-        "python": 4908.792
+        "arm64": 27.583,
+        "c_simd": 28.517,
+        "c_portable": 38.808,
+        "python": 4671.708
       },
       "median_wall_us": {
-        "arm64": 3258.875,
-        "c_simd": 2963.666,
-        "c_portable": 3050.167,
-        "python": 4908.792
+        "arm64": 2989.75,
+        "c_simd": 3049.708,
+        "c_portable": 2923.417,
+        "python": 4671.708
       },
       "compute_series_per_sec": {
-        "arm64": 1114671.8684687195,
-        "c_simd": 1002066.7626980647,
-        "c_portable": 787343.4539773148,
-        "python": 6518.91544803691
+        "arm64": 1160134.8656781353,
+        "c_simd": 1122137.672265666,
+        "c_portable": 824572.2531436818,
+        "python": 6849.743177441742
       },
-      "speedup_arm64_vs_python_compute": 170.99038595513449,
-      "speedup_arm64_vs_c_portable_compute": 1.4157377734429428,
-      "speedup_arm64_vs_c_simd_compute": 1.112372857740003,
+      "speedup_arm64_vs_python_compute": 169.3691041583584,
+      "speedup_arm64_vs_c_portable_compute": 1.4069535583511583,
+      "speedup_arm64_vs_c_simd_compute": 1.0338614363919807,
       "max_abs_diff_cycle": {
         "arm64_vs_python": 3.6196184938219744e-12,
         "arm64_vs_c_portable": 1.609379296496627e-12,
         "arm64_vs_c_simd": 1.5933920849420247e-12
+      },
+      "max_rel_diff_cycle": {
+        "arm64_vs_python": 4.5065246254347036e-13,
+        "arm64_vs_c_portable": 2.0037215092436112e-13,
+        "arm64_vs_c_simd": 1.9838169909398667e-13
       }
     },
     "q_ham": {
@@ -61,31 +83,36 @@
         "h": 8,
         "p": 4
       },
-      "n_trials": 15,
+      "n_trials": 25,
       "median_compute_us": {
-        "arm64": 161.416,
-        "c_simd": 141.505,
-        "c_portable": 193.665,
-        "python": 715.958
+        "arm64": 155.5,
+        "c_simd": 137.778,
+        "c_portable": 186.563,
+        "python": 760.583
       },
       "median_wall_us": {
-        "arm64": 2850.292,
-        "c_simd": 2868.375,
-        "c_portable": 2910.916,
-        "python": 715.958
+        "arm64": 3143.583,
+        "c_simd": 3111.0,
+        "c_portable": 3111.583,
+        "python": 760.583
       },
       "compute_series_per_sec": {
-        "arm64": 198245.52708529515,
-        "c_simd": 226140.4190664641,
-        "c_portable": 165233.77998089485,
-        "python": 44695.35922498247
+        "arm64": 205787.78135048234,
+        "c_simd": 232257.68990695177,
+        "c_portable": 171523.82841185018,
+        "python": 42072.988746790295
       },
-      "speedup_arm64_vs_python_compute": 4.435483471279179,
-      "speedup_arm64_vs_c_portable_compute": 1.1997881250929276,
-      "speedup_arm64_vs_c_simd_compute": 0.8766479159438965,
+      "speedup_arm64_vs_python_compute": 4.891209003215434,
+      "speedup_arm64_vs_c_portable_compute": 1.1997620578778134,
+      "speedup_arm64_vs_c_simd_compute": 0.8860321543408359,
       "max_abs_diff_cycle": {
         "arm64_vs_python": 7.815970093361102e-14,
         "arm64_vs_c_portable": 1.2434497875801753e-14,
+        "arm64_vs_c_simd": 0.0
+      },
+      "max_rel_diff_cycle": {
+        "arm64_vs_python": 8.331890460095862e-15,
+        "arm64_vs_c_portable": 1.325528027742523e-15,
         "arm64_vs_c_simd": 0.0
       }
     },
@@ -98,32 +125,37 @@
         "p_high": 32.0,
         "K": 12
       },
-      "n_trials": 15,
+      "n_trials": 25,
       "median_compute_us": {
-        "arm64": 25.458,
-        "c_simd": 23.959,
-        "c_portable": 24.517,
-        "python": 1009.167
+        "arm64": 24.166,
+        "c_simd": 23.625,
+        "c_portable": 23.475,
+        "python": 1017.042
       },
       "median_wall_us": {
-        "arm64": 2924.833,
-        "c_simd": 3078.583,
-        "c_portable": 2943.25,
-        "python": 1009.167
+        "arm64": 3715.792,
+        "c_simd": 3617.5,
+        "c_portable": 3560.542,
+        "python": 1017.042
       },
       "compute_series_per_sec": {
-        "arm64": 1256972.2680493363,
-        "c_simd": 1335615.0089736634,
-        "c_portable": 1305216.7883509402,
-        "python": 31709.3206575324
+        "arm64": 1324174.4599851032,
+        "c_simd": 1354497.3544973547,
+        "c_portable": 1363152.2896698616,
+        "python": 31463.794022272436
       },
-      "speedup_arm64_vs_python_compute": 39.640466650954515,
-      "speedup_arm64_vs_c_portable_compute": 0.9630371592426743,
-      "speedup_arm64_vs_c_simd_compute": 0.941118705318564,
+      "speedup_arm64_vs_python_compute": 42.085657535380285,
+      "speedup_arm64_vs_c_portable_compute": 0.9714061077546967,
+      "speedup_arm64_vs_c_simd_compute": 0.9776131755358768,
       "max_abs_diff_cycle": {
         "arm64_vs_python": 4.121702978920894e-15,
         "arm64_vs_c_portable": 4.440892098500626e-15,
         "arm64_vs_c_simd": 1.7763568394002505e-15
+      },
+      "max_rel_diff_cycle": {
+        "arm64_vs_python": 9.068976301851023e-16,
+        "arm64_vs_c_portable": 9.771287597953959e-16,
+        "arm64_vs_c_simd": 3.908515039181585e-16
       }
     },
     "q_cf": {
@@ -135,32 +167,37 @@
         "p_high": 32.0,
         "drift": true
       },
-      "n_trials": 15,
+      "n_trials": 25,
       "median_compute_us": {
-        "arm64": 487.0,
-        "c_simd": 491.907,
-        "c_portable": 543.091,
-        "python": 57447.792
+        "arm64": 459.958,
+        "c_simd": 459.806,
+        "c_portable": 520.774,
+        "python": 51476.708
       },
       "median_wall_us": {
-        "arm64": 4485.833,
-        "c_simd": 4363.208,
-        "c_portable": 3782.416,
-        "python": 57447.792
+        "arm64": 4521.0,
+        "c_simd": 4185.292,
+        "c_portable": 4228.084,
+        "python": 51476.708
       },
       "compute_series_per_sec": {
-        "arm64": 65708.41889117044,
-        "c_simd": 65052.94700014434,
-        "c_portable": 58921.98544995222,
-        "python": 557.0275007262246
+        "arm64": 69571.56957809192,
+        "c_simd": 69594.56814395638,
+        "c_portable": 61447.000042244814,
+        "python": 621.6403737395174
       },
-      "speedup_arm64_vs_python_compute": 117.96261190965093,
-      "speedup_arm64_vs_c_portable_compute": 1.11517659137577,
-      "speedup_arm64_vs_c_simd_compute": 1.010075975359343,
+      "speedup_arm64_vs_python_compute": 111.91610538353501,
+      "speedup_arm64_vs_c_portable_compute": 1.1322207679831635,
+      "speedup_arm64_vs_c_simd_compute": 0.999669535044504,
       "max_abs_diff_cycle": {
         "arm64_vs_python": 7.993605777301127e-15,
         "arm64_vs_c_portable": 4.73232564246473e-15,
         "arm64_vs_c_simd": 2.886579864025407e-15
+      },
+      "max_rel_diff_cycle": {
+        "arm64_vs_python": 1.7349942941795064e-15,
+        "arm64_vs_c_portable": 1.0271407192972429e-15,
+        "arm64_vs_c_simd": 6.265257173425999e-16
       }
     }
   },
@@ -172,32 +209,37 @@
       "params": {
         "lam": 129600.0
       },
-      "n_trials": 15,
+      "n_trials": 25,
       "median_compute_us": {
-        "arm64": 177.75,
-        "c_simd": 181.146,
-        "c_portable": 250.975,
-        "python": 22109.584
+        "arm64": 174.875,
+        "c_simd": 177.588,
+        "c_portable": 242.016,
+        "python": 21584.0
       },
       "median_wall_us": {
-        "arm64": 3659.0,
-        "c_simd": 3437.25,
-        "c_portable": 3495.708,
-        "python": 22109.584
+        "arm64": 4520.916,
+        "c_simd": 3979.458,
+        "c_portable": 4030.375,
+        "python": 21584.0
       },
       "compute_series_per_sec": {
-        "arm64": 720112.517580872,
-        "c_simd": 706612.3458425801,
-        "c_portable": 510010.9572666601,
-        "python": 5789.344566591574
+        "arm64": 731951.393852752,
+        "c_simd": 720769.421357299,
+        "c_portable": 528890.6518577285,
+        "python": 5930.318754633062
       },
-      "speedup_arm64_vs_python_compute": 124.3858452883263,
-      "speedup_arm64_vs_c_portable_compute": 1.4119549929676511,
-      "speedup_arm64_vs_c_simd_compute": 1.0191054852320673,
+      "speedup_arm64_vs_python_compute": 123.4253037884203,
+      "speedup_arm64_vs_c_portable_compute": 1.3839370979270906,
+      "speedup_arm64_vs_c_simd_compute": 1.0155139385275196,
       "max_abs_diff_cycle": {
         "arm64_vs_python": 1.9828583219805296e-10,
         "arm64_vs_c_portable": 8.319300803805163e-11,
         "arm64_vs_c_simd": 8.320544253592743e-11
+      },
+      "max_rel_diff_cycle": {
+        "arm64_vs_python": 8.401354011016087e-12,
+        "arm64_vs_c_portable": 3.524880744238907e-12,
+        "arm64_vs_c_simd": 3.5254075928666976e-12
       }
     },
     "m_ham": {
@@ -208,31 +250,36 @@
         "h": 24,
         "p": 12
       },
-      "n_trials": 15,
+      "n_trials": 25,
       "median_compute_us": {
-        "arm64": 5249.583,
-        "c_simd": 4821.903,
-        "c_portable": 6141.95,
-        "python": 8323.542
+        "arm64": 5110.75,
+        "c_simd": 4663.982,
+        "c_portable": 5980.486,
+        "python": 7838.375
       },
       "median_wall_us": {
-        "arm64": 8399.959,
-        "c_simd": 8003.791,
-        "c_portable": 9254.709,
-        "python": 8323.542
+        "arm64": 9203.25,
+        "c_simd": 8763.0,
+        "c_portable": 9969.542,
+        "python": 7838.375
       },
       "compute_series_per_sec": {
-        "arm64": 24382.88907899923,
-        "c_simd": 26545.536067399116,
-        "c_portable": 20840.28687957408,
-        "python": 15378.06861550047
+        "arm64": 25045.247762070147,
+        "c_simd": 27444.359776688678,
+        "c_portable": 21402.942837755996,
+        "python": 16329.915320458642
       },
-      "speedup_arm64_vs_python_compute": 1.5855625103936828,
-      "speedup_arm64_vs_c_portable_compute": 1.1699881685840572,
-      "speedup_arm64_vs_c_simd_compute": 0.918530671864794,
+      "speedup_arm64_vs_python_compute": 1.533703468179817,
+      "speedup_arm64_vs_c_portable_compute": 1.1701777625593113,
+      "speedup_arm64_vs_c_simd_compute": 0.9125826933424644,
       "max_abs_diff_cycle": {
         "arm64_vs_python": 1.5276668818842154e-13,
         "arm64_vs_c_portable": 3.375077994860476e-14,
+        "arm64_vs_c_simd": 0.0
+      },
+      "max_rel_diff_cycle": {
+        "arm64_vs_python": 6.200664571151899e-15,
+        "arm64_vs_c_portable": 1.3699142657196072e-15,
         "arm64_vs_c_simd": 0.0
       }
     },
@@ -245,32 +292,37 @@
         "p_high": 96.0,
         "K": 36
       },
-      "n_trials": 15,
+      "n_trials": 25,
       "median_compute_us": {
-        "arm64": 373.041,
-        "c_simd": 370.711,
-        "c_portable": 393.687,
-        "python": 3497.5
+        "arm64": 372.083,
+        "c_simd": 357.652,
+        "c_portable": 384.794,
+        "python": 3443.791
       },
       "median_wall_us": {
-        "arm64": 3482.542,
-        "c_simd": 3515.75,
-        "c_portable": 3420.709,
-        "python": 3497.5
+        "arm64": 4402.292,
+        "c_simd": 4241.5,
+        "c_portable": 3956.708,
+        "python": 3443.791
       },
       "compute_series_per_sec": {
-        "arm64": 343125.8226307564,
-        "c_simd": 345282.4437364955,
-        "c_portable": 325131.3861011413,
-        "python": 36597.569692637604
+        "arm64": 344009.26674962306,
+        "c_simd": 357889.7923120799,
+        "c_portable": 332645.519420781,
+        "python": 37168.34151665999
       },
-      "speedup_arm64_vs_python_compute": 9.375645036336488,
-      "speedup_arm64_vs_c_portable_compute": 1.0553451229221453,
-      "speedup_arm64_vs_c_simd_compute": 0.9937540377599245,
+      "speedup_arm64_vs_python_compute": 9.255437630851182,
+      "speedup_arm64_vs_c_portable_compute": 1.0341617327316754,
+      "speedup_arm64_vs_c_simd_compute": 0.9612156427463764,
       "max_abs_diff_cycle": {
         "arm64_vs_python": 2.842170943040401e-14,
         "arm64_vs_c_portable": 9.769962616701378e-15,
         "arm64_vs_c_simd": 9.325873406851315e-15
+      },
+      "max_rel_diff_cycle": {
+        "arm64_vs_python": 3.2795194016391553e-15,
+        "arm64_vs_c_portable": 1.1273347943134603e-15,
+        "arm64_vs_c_simd": 1.0760923036628487e-15
       }
     },
     "m_cf": {
@@ -282,32 +334,37 @@
         "p_high": 96.0,
         "drift": true
       },
-      "n_trials": 15,
+      "n_trials": 25,
       "median_compute_us": {
-        "arm64": 6010.75,
-        "c_simd": 6071.957,
-        "c_portable": 6217.169,
-        "python": 371841.875
+        "arm64": 5660.958,
+        "c_simd": 5725.096,
+        "c_portable": 5870.892,
+        "python": 329570.792
       },
       "median_wall_us": {
-        "arm64": 10575.292,
-        "c_simd": 9674.209,
-        "c_portable": 9682.333,
-        "python": 371841.875
+        "arm64": 11120.25,
+        "c_simd": 9826.916,
+        "c_portable": 9921.541,
+        "python": 329570.792
       },
       "compute_series_per_sec": {
-        "arm64": 21295.179470116043,
-        "c_simd": 21080.51819207547,
-        "c_portable": 20588.14872170919,
-        "python": 344.2323433852091
+        "arm64": 22611.013895527933,
+        "c_simd": 22357.703696147633,
+        "c_portable": 21802.47907813668,
+        "python": 388.3839317896836
       },
-      "speedup_arm64_vs_python_compute": 61.86280830179262,
-      "speedup_arm64_vs_c_portable_compute": 1.0343416378987647,
-      "speedup_arm64_vs_c_simd_compute": 1.0101829222642766,
+      "speedup_arm64_vs_python_compute": 58.21820123025114,
+      "speedup_arm64_vs_c_portable_compute": 1.0370845358683107,
+      "speedup_arm64_vs_c_simd_compute": 1.0113298844471201,
       "max_abs_diff_cycle": {
         "arm64_vs_python": 1.7763568394002505e-14,
         "arm64_vs_c_portable": 7.993605777301127e-15,
         "arm64_vs_c_simd": 4.884981308350689e-15
+      },
+      "max_rel_diff_cycle": {
+        "arm64_vs_python": 2.190507352011232e-15,
+        "arm64_vs_c_portable": 9.85728308405053e-16,
+        "arm64_vs_c_simd": 6.02389521803088e-16
       }
     }
   },

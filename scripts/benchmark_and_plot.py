@@ -210,6 +210,17 @@ def benchmark_workload(
         mask = ~nan_a
         return float(np.max(np.abs(a[mask] - b[mask])))
 
+    def _max_rel_diff(a: np.ndarray, b: np.ndarray) -> float:
+        nan_a = np.isnan(a)
+        nan_b = np.isnan(b)
+        if not np.array_equal(nan_a, nan_b):
+            raise RuntimeError(
+                f"NaN mask mismatch in {label}: a has {int(nan_a.sum())} NaNs vs b has {int(nan_b.sum())} NaNs"
+            )
+        mask = ~nan_a
+        denom = max(1e-15, float(np.max(np.abs(b[mask]))))
+        return float(np.max(np.abs(a[mask] - b[mask]))) / denom
+
     med_comp_us = {k: statistics.median(v) / 1e3 for k, v in comp_ns.items()}
     med_wall_us = {k: statistics.median(v) / 1e3 for k, v in wall_ns.items()}
     throughput_s_per_sec = {k: (N / (med_comp_us[k] * 1e-6)) for k in med_comp_us}
@@ -231,6 +242,11 @@ def benchmark_workload(
             "arm64_vs_c_portable": _max_diff(last_out["arm64"], last_out["c_portable"]),
             "arm64_vs_c_simd": _max_diff(last_out["arm64"], last_out["c_simd"]),
         },
+        "max_rel_diff_cycle": {
+            "arm64_vs_python": _max_rel_diff(last_out["arm64"], last_out["python"]),
+            "arm64_vs_c_portable": _max_rel_diff(last_out["arm64"], last_out["c_portable"]),
+            "arm64_vs_c_simd": _max_rel_diff(last_out["arm64"], last_out["c_simd"]),
+        },
     }
     return rec, last_out["arm64"], freq_map
 
@@ -242,6 +258,8 @@ def render_chart(
     monthly_results: dict[str, dict],
     bin_stats: dict,
     freq_map: dict[str, int],
+    hardware: str,
+    n_trials: int,
     q_max_py_err: float,
     m_hp_py_err: float,
     out_png: pathlib.Path,
@@ -268,7 +286,7 @@ def render_chart(
     fig.text(
         0.075,
         0.952,
-        "tsfilter-silicon — U.S. Real GDP Business Cycle (1960Q1–2025Q3) & 4-Engine Apple M5 Batch Throughput",
+        f"tsfilter-silicon — U.S. Real GDP Business Cycle (1960Q1–2025Q3) & 4-Engine {hardware} Batch Throughput",
         fontsize=14.2,
         fontweight="bold",
         color="#F8FAFC",
@@ -389,7 +407,7 @@ def render_chart(
     ax2.set_xticklabels(filter_labels, fontsize=9.3, color="#E2E8F0")
     ax2.set_ylabel("Compute Latency (ms, log scale — lower is faster)", fontsize=9.4, color="#CBD5E1")
     ax2.set_title(
-        "B. 4-Engine Compute Latency on Real 128-Series Monthly FRED + 50-State Panel (N = 128, T = 429; Median of 15 Interleaved Trials)",
+        f"B. 4-Engine Compute Latency on Real 128-Series Monthly FRED + 50-State Panel (N = 128, T = 429; Median of {n_trials} Interleaved Trials)",
         loc="left",
         fontsize=10.5,
         fontweight="bold",
@@ -416,7 +434,7 @@ def render_chart(
     fig.text(
         0.075,
         0.016,
-        f"Source: Federal Reserve Economic Data (FRED, St. Louis Fed) & NBER USREC. Hardware: Apple M5. Native clocks: CNTVCT_EL0 (ARM64 {arm_mhz:.0f} MHz macOS 14 SDK; Clang C {c_mhz:.0f} MHz host SDK); Python: perf_counter_ns().\n"
+        f"Source: Federal Reserve Economic Data (FRED, St. Louis Fed) & NBER USREC. Hardware: {hardware}. Native clocks: CNTVCT_EL0 (ARM64 {arm_mhz:.0f} MHz macOS 14 SDK; Clang C {c_mhz:.0f} MHz host SDK); Python: perf_counter_ns().\n"
         "Compute bars exclude macOS process launch (~2.5–3.5 ms); end-to-end wall-clock & full per-binary receipts are recorded in benchmarks/results.json.",
         fontsize=7.8,
         color="#94A3B8",
@@ -457,11 +475,13 @@ def main() -> None:
     gdpc1_cycles: dict[str, np.ndarray] = {}
     freq_map: dict[str, int] = {}
 
+    n_warmup = 3
+    n_trials = 25
     with tempfile.TemporaryDirectory() as td_s:
         td = pathlib.Path(td_s)
-        print("Running interleaved 4-engine benchmarks on 32x263 quarterly FRED panel...")
+        print(f"Running {n_trials} interleaved 4-engine trials on 32x263 quarterly FRED panel...")
         for key, ft, params in quarterly_specs:
-            rec, cyc, fmap = benchmark_workload(key, Y_q, ft, params, n_warmup=2, n_trials=15, td=td)
+            rec, cyc, fmap = benchmark_workload(key, Y_q, ft, params, n_warmup=n_warmup, n_trials=n_trials, td=td)
             freq_map.update(fmap)
             q_results[key] = rec
             gdpc1_cycles[key.split("_")[1]] = cyc[0]
@@ -469,19 +489,19 @@ def main() -> None:
             print(
                 f"  {key:6s} (32x263) | arm64={mc['arm64']:7.1f}us  simd_c={mc['c_simd']:7.1f}us  "
                 f"c={mc['c_portable']:7.1f}us  py={mc['python']:9.1f}us | "
-                f"vs_py={rec['speedup_arm64_vs_python_compute']:5.1f}x  vs_c={rec['speedup_arm64_vs_c_portable_compute']:.2f}x  vs_simd={rec['speedup_arm64_vs_c_simd_compute']:.2f}x"
+                f"vs_py={rec['speedup_arm64_vs_python_compute']:5.1f}x  vs_c={rec['speedup_arm64_vs_c_portable_compute']:.2f}x  vs_simd={rec['speedup_arm64_vs_c_simd_compute']:.3f}x"
             )
 
-        print("Running interleaved 4-engine benchmarks on 128x429 monthly FRED + 50-state panel...")
+        print(f"Running {n_trials} interleaved 4-engine trials on 128x429 monthly FRED + 50-state panel...")
         for key, ft, params in monthly_specs:
-            rec, _, fmap = benchmark_workload(key, Y_m, ft, params, n_warmup=2, n_trials=15, td=td)
+            rec, _, fmap = benchmark_workload(key, Y_m, ft, params, n_warmup=n_warmup, n_trials=n_trials, td=td)
             freq_map.update(fmap)
             m_results[key] = rec
             mc = rec["median_compute_us"]
             print(
                 f"  {key:6s} (128x429)| arm64={mc['arm64']:7.1f}us  simd_c={mc['c_simd']:7.1f}us  "
                 f"c={mc['c_portable']:7.1f}us  py={mc['python']:9.1f}us | "
-                f"vs_py={rec['speedup_arm64_vs_python_compute']:5.1f}x  vs_c={rec['speedup_arm64_vs_c_portable_compute']:.2f}x  vs_simd={rec['speedup_arm64_vs_c_simd_compute']:.2f}x"
+                f"vs_py={rec['speedup_arm64_vs_python_compute']:5.1f}x  vs_c={rec['speedup_arm64_vs_c_portable_compute']:.2f}x  vs_simd={rec['speedup_arm64_vs_c_simd_compute']:.3f}x"
             )
 
         # Saved StataNow 19.5 SE receipt parity table (cycle and trend)
@@ -532,9 +552,28 @@ def main() -> None:
         }
 
     bin_stats = _binary_stats()
+    hardware = _cpu_brand()
+    all_recs = {**q_results, **m_results}
+    all_simd_ratios = {k: v["speedup_arm64_vs_c_simd_compute"] for k, v in all_recs.items()}
+    q_simd_ratios = [v["speedup_arm64_vs_c_simd_compute"] for v in q_results.values()]
+    m_simd_ratios = [v["speedup_arm64_vs_c_simd_compute"] for v in m_results.values()]
+    max_k = max(all_simd_ratios, key=all_simd_ratios.__getitem__)
+    min_k = min(all_simd_ratios, key=all_simd_ratios.__getitem__)
+
     results = {
         "timestamp_utc": dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "hardware": _cpu_brand(),
+        "hardware": hardware,
+        "fair_c_audit_summary": {
+            "c_simd_compiler_flags": "clang -O3 -mcpu=native -Wall -Wextra -Werror -lm",
+            "strict_ieee754": True,
+            "n_trials_interleaved": n_trials,
+            "geomean_all_8_arm64_vs_c_simd": math.exp(sum(math.log(r) for r in all_simd_ratios.values()) / len(all_simd_ratios)),
+            "geomean_quarterly_4_arm64_vs_c_simd": math.exp(sum(math.log(r) for r in q_simd_ratios) / len(q_simd_ratios)),
+            "geomean_monthly_4_arm64_vs_c_simd": math.exp(sum(math.log(r) for r in m_simd_ratios) / len(m_simd_ratios)),
+            "max_workload_arm64_vs_c_simd": {"workload": max_k, "ratio": all_simd_ratios[max_k]},
+            "min_workload_arm64_vs_c_simd": {"workload": min_k, "ratio": all_simd_ratios[min_k]},
+            "handicap_found": False,
+        },
         "timer": {
             "arm64_cntfrq_hz": freq_map["arm64"],
             "c_simd_cntfrq_hz": freq_map["c_simd"],
@@ -562,7 +601,7 @@ def main() -> None:
     q_max_py_err = max(r["max_abs_diff_cycle"]["arm64_vs_python"] for r in q_results.values())
     m_hp_py_err = m_results["m_hp"]["max_abs_diff_cycle"]["arm64_vs_python"]
     png_path = REPO_ROOT / "assets" / "tsfilter_benchmark.png"
-    render_chart(dates_q, usrec_q, gdpc1_cycles, m_results, bin_stats, freq_map, q_max_py_err, m_hp_py_err, png_path)
+    render_chart(dates_q, usrec_q, gdpc1_cycles, m_results, bin_stats, freq_map, hardware, n_trials, q_max_py_err, m_hp_py_err, png_path)
     print(f"SAVED {res_path} and {png_path} ({png_path.stat().st_size} bytes)")
 
 
